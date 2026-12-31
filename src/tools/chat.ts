@@ -1,4 +1,4 @@
-import type { Page } from 'playwright-core';
+import { errors, type Page } from 'playwright-core';
 import { requireNotOnSignInPage, isOnEmptyChatPage, isToggleButtonActive } from '../utils/helpers.js';
 import { selectors } from '../utils/selectors.js';
 import { deepseekNewChat } from './new-chat.js';
@@ -87,59 +87,44 @@ export async function deepseekChat(
   // Step 3: Send message
   const textbox = page.getByRole('textbox', { name: selectors.input.textbox.name });
   await textbox.waitFor({ state: 'visible' });
+  await requireNotOnSignInPage(page);
+  const priorReplies = await page.locator('dslc-reply-wrapper').filter({ has: page.locator('dslc-markdown') }).count();
+  await requireNotOnSignInPage(page);
   await textbox.fill(params.message);
+  await requireNotOnSignInPage(page);
   await textbox.press('Enter');
 
-  // Step 4: Wait for reply completion
-  const startTime = Date.now();
+  // Wait only for a reply added after this request, not an earlier answer.
   let isPartial = false;
-  let replyText = '';
-  let thinkingText: string | undefined;
-
-  // Strategy A: Wait for action buttons (≥5) under reply
-  const replyComplete = await page.waitForFunction(
-    () => {
-      const replies = document.querySelectorAll('dslc-reply-wrapper');
-      // Find last assistant reply (contains markdown)
-      for (let i = replies.length - 1; i >= 0; i--) {
-        const reply = replies[i];
-        if (reply.querySelector('dslc-markdown')) {
-          const buttons = reply.querySelectorAll('button');
-          return buttons.length >= 5;
-        }
-      }
-      return false;
-    },
-    { timeout: timeoutMs }
-  ).catch(() => null);
-
-  if (replyComplete) {
-    // Reply completed normally
-    isPartial = false;
-  } else {
-    // Timeout - partial reply
+  try {
+    await page.waitForFunction(
+      (previousCount) => {
+        if (location.origin !== 'https://chat.deepseek.com') throw new Error('Unexpected browser page.');
+        const replies = Array.from(document.querySelectorAll('dslc-reply-wrapper'))
+          .filter(reply => reply.querySelector('dslc-markdown'));
+        return replies.length > previousCount &&
+          replies[replies.length - 1].querySelectorAll('button').length >= 5;
+      },
+      priorReplies,
+      { timeout: timeoutMs }
+    );
+  } catch (error) {
+    if (!(error instanceof errors.TimeoutError)) throw error;
     isPartial = true;
   }
 
-  // Step 5: Extract reply content
-  // Find last assistant reply
-  const replies = await page.locator('dslc-reply-wrapper').all();
-  for (let i = replies.length - 1; i >= 0; i--) {
-    const reply = replies[i];
-    const markdown = reply.locator('dslc-markdown');
-    if (await markdown.count()) {
-      replyText = await markdown.innerText();
-
-      // Extract thinking content if deep thinking was enabled
-      if (deepThinking) {
-        const thinkingBlock = reply.locator('[class*="thinking"], [class*="reasoning"]');
-        if (await thinkingBlock.count()) {
-          thinkingText = await thinkingBlock.innerText();
-        }
-      }
-      break;
+  await requireNotOnSignInPage(page);
+  const { replyText, thinkingText } = await page.evaluate(({ previousCount, deepThinking }) => {
+    if (location.origin !== 'https://chat.deepseek.com' || location.pathname.includes('/sign_in')) {
+      throw new Error('Unexpected browser page.');
     }
-  }
+    const replies = Array.from(document.querySelectorAll('dslc-reply-wrapper'))
+      .filter(reply => reply.querySelector('dslc-markdown'));
+    const reply = replies.length > previousCount ? replies[replies.length - 1] : undefined;
+    const markdown = reply?.querySelector<HTMLElement>('dslc-markdown');
+    const thinking = deepThinking ? reply?.querySelector<HTMLElement>('[class*="thinking"], [class*="reasoning"]') : undefined;
+    return { replyText: markdown?.innerText ?? '', thinkingText: thinking?.innerText };
+  }, { previousCount: priorReplies, deepThinking });
 
   return {
     content: replyText,
