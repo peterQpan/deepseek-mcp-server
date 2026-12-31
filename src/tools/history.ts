@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import { requireNotOnSignInPage } from '../utils/helpers.js';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -9,9 +10,13 @@ export async function deepseekGetHistory(
   page: Page,
   params: { count?: number }
 ): Promise<{ messages: Message[]; total: number }> {
+  await requireNotOnSignInPage(page);
   const count = params.count ?? 10;
 
   const messages = await page.evaluate(() => {
+    if (location.origin !== 'https://chat.deepseek.com' || location.pathname.includes('/sign_in')) {
+      throw new Error('Unexpected browser page.');
+    }
     const results: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 
     // Find all message containers in the chat area

@@ -2,3 +2,10 @@ node_modules/
 dist/
 .env
 *.log
+.env.*
+!.env.example
+.deepseek-mcp-profile/
+playwright/.auth/
+storage-state.json
+*.pem
+*.key
